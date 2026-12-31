@@ -1,0 +1,8 @@
+Package {
+    name: "compare"
+    entry: "compare.main"
+    ffi: Ffi {
+        symbols: ["OpenProcess", "CloseHandle", "GetProcessTimes", "K32GetProcessMemoryInfo"]
+        windows: Link { libs: ["kernel32"] }
+    }
+}

@@ -1,0 +1,86 @@
+namespace compare
+
+// Windows x64 PROCESS_MEMORY_COUNTERS layout.
+@repr(C)
+struct Counters {
+    size: u32, faults: u32, peak: u64, current: u64,
+    peak_paged: u64, paged: u64, peak_nonpaged: u64, nonpaged: u64,
+    pagefile: u64, peak_pagefile: u64
+}
+
+extern service Win {
+    fn open(access: u32, inherit: i32, pid: u32) -> u64 = "OpenProcess"
+    fn close(handle: u64) -> i32 = "CloseHandle"
+    fn memory(handle: u64, mut counters: Counters, size: u32) -> i32 = "K32GetProcessMemoryInfo"
+    fn times(handle: u64, mut start: u64, mut end: u64, mut kernel: u64, mut user: u64) -> i32 = "GetProcessTimes"
+}
+
+priv fn milliseconds(ticks: u64) -> u64 {
+    // Windows FILETIME counts 100-nanosecond intervals.
+    ticks / 10000
+}
+
+test "FILETIME values retain 64-bit precision before conversion" {
+    assert milliseconds(10000) == 1
+    assert milliseconds(9999) == 0
+    assert milliseconds(5000000000) == 500000
+}
+
+priv fn report(label: str, handle: u64) -> bool needs { Win, std.sys.Stdio } {
+    let c = Counters { size: 72, faults: 0, peak: 0, current: 0, peak_paged: 0, paged: 0,
+        peak_nonpaged: 0, nonpaged: 0, pagefile: 0, peak_pagefile: 0 }
+    let start = 0u64
+    let end = 0u64
+    let kernel = 0u64
+    let user = 0u64
+    if Win.times(handle, mut start, mut end, mut kernel, mut user) == 0 || end < start {
+        std.sys.Stdio.eprintln("Cannot read process times for $label")
+        return false
+    }
+    if Win.memory(handle, mut c, 72) == 0 || c.peak == 0 {
+        std.sys.Stdio.eprintln("Cannot read peak working set for $label")
+        return false
+    }
+    let ms = milliseconds(end - start)
+    let cpu = milliseconds(kernel + user)
+    let kib = c.peak / 1024
+    std.sys.Stdio.eprintln("$label   elapsed $ms ms   CPU $cpu ms   peak working set $kib KiB")
+    true
+}
+
+priv fn measure(label: str, args: Vec<str>) -> bool needs { Win, std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    let child = std.sys.spawn_io(std.sys.argv_command(args), std.sys.SpawnOptions.piped())?
+    let handle = Win.open(0x1000, 0, child.pid())
+    if handle == 0 {
+        child.abort()
+        std.sys.Stdio.eprintln("Cannot open process for $label")
+        return false
+    }
+    defer { let _ = Win.close(handle) }
+    let result = child.close()?
+    if !(result.status is std.sys.Exit.Code { code: 0 }) {
+        std.sys.Stdio.eprintln(result.stderr)
+        return false
+    }
+    report(label, handle)
+}
+
+pub fn main() -> u8 fails { std.sys.IoError } {
+    provide { std.sys.Host, Win } {
+        let a = std.os.args()
+        if a.len() != 7 || (a[6] != "Blood" && a[6] != "Java") {
+            std.sys.Stdio.eprintln("Usage: compare.exe UNZIP GZIP BLOOD_OUT JAVA CLASSPATH JAVA_OUT FIRST")
+            return 2
+        }
+        let blood: Vec<str> = [a[0].clone(), a[1].clone(), a[2].clone()]
+        let java: Vec<str> = [a[3].clone(), "-cp", a[4].clone(), "Gunzip", a[1].clone(), a[5].clone()]
+        if a[6] == "Java" {
+            if !measure("Java ", java)? { return 1 }
+            if !measure("Blood", blood)? { return 1 }
+        } else {
+            if !measure("Blood", blood)? { return 1 }
+            if !measure("Java ", java)? { return 1 }
+        }
+        0
+    }
+}

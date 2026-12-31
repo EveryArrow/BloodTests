@@ -1,0 +1,8 @@
+*.exe
+*.class
+*.pdb
+*.obj
+*.csv
+*.gz
+*.zip
+.blood/
